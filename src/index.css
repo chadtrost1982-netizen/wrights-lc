@@ -1262,3 +1262,25 @@ h2 {
   width: 100%;
   margin-top: 0;
 }
+
+.haul-internal {
+  border: 2px dashed #8a6a00;
+  background: #2a2416;
+  padding: 14px;
+  border-radius: 8px;
+  margin-top: 16px;
+}
+
+.haul-internal h3,
+.haul-internal h4 {
+  color: #f6d98a;
+}
+
+.haul-warning {
+  background: #3a2a12;
+  border: 1px solid #c48a2a;
+  color: #f6e7c1;
+  padding: 10px;
+  border-radius: 6px;
+  margin: 8px 0;
+}

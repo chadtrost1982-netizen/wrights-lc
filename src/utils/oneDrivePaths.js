@@ -47,6 +47,16 @@ export function activeWheelPresetsPath() {
   return `${folder}/wheel-presets.json`;
 }
 
+export function activeHaulRatesPath() {
+  const folder = parentDriveFolder(activeCountersPath());
+  return `${folder}/haul-rates.json`;
+}
+
+export function activeQuoteDraftsPath() {
+  const folder = parentDriveFolder(activeCountersPath());
+  return `${folder}/Quote Drafts`;
+}
+
 export function parentDriveFolder(filePath) {
   const parts = cleanDrivePath(filePath).split("/").filter(Boolean);
   parts.pop();

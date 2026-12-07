@@ -15,6 +15,8 @@ import { activeOneDriveFolder } from "../utils/oneDrivePaths";
 import { invoiceFolderView } from "../utils/driveStatus";
 import { activeMailFrom } from "../utils/mailAccounts";
 import { buildEstimatePdfFromExcelFile } from "../utils/estimatePdf";
+import QuoteDraftList from "../components/QuoteDraftList";
+import { forLabelFromEstimateType } from "../utils/haulRateCore";
 import { defaultMailBody, mailAttachmentName, mailSubject } from "../utils/mailMessage";
 import { finishMailAttempt, MAIL_NOTICE_EVENT, plainMailError } from "../utils/mailNotice";
 import * as XLSX from "xlsx";
@@ -422,11 +424,7 @@ export default function QuoteList() {
       const customerAddress = findInfo("Customer Address") || findInfo("Address");
       const estimateNotes = findInfo("Notes");
       const estimateType = findInfo("Estimate Type").toLowerCase();
-      const draftForLabel = estimateType.includes("disposal")
-        ? "Disposal Bin Services"
-        : estimateType.includes("service")
-          ? "Services Rendered"
-          : "Container Services";
+      const draftForLabel = forLabelFromEstimateType(estimateType);
 
       const lines = rows
         .map((r) => ({
@@ -467,6 +465,8 @@ export default function QuoteList() {
   return (
     <div className="page invoice-tools-page">
       <h2 className="page-title">Estimates</h2>
+
+      <QuoteDraftList />
 
       <div className="settings-card win-panel">
         <h3>Existing Folder Contents</h3>
@@ -572,6 +572,7 @@ export default function QuoteList() {
                 <span>Sent</span>
               </div>
             )}
+            <p>Nothing is emailed until you click Send Email.</p>
             <div className="actions" style={{ marginTop: "14px" }}>
               <button className="btn-secondary" onClick={() => setEmailFile(null)} disabled={sending}>
                 Cancel
