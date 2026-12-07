@@ -5,6 +5,8 @@ import {
   DEFAULT_COUNTERS_PATH,
   DEFAULT_ESTIMATES_PATH,
   DEFAULT_INVOICES_PATH,
+  activeHaulRatesPath,
+  activeQuoteDraftsPath,
   activeWheelPresetsPath,
   parentDriveFolder,
   resolveCountersPath,
@@ -19,8 +21,13 @@ test("new invoices and estimates default to Disposal Solutions on the Desktop", 
   assert.equal(resolveCountersPath({}), DEFAULT_COUNTERS_PATH);
   assert.equal(parentDriveFolder(DEFAULT_COUNTERS_PATH), "Desktop/Business/Disposal Solutions");
   assert.equal(activeWheelPresetsPath(), "Desktop/Business/Disposal Solutions/wheel-presets.json");
+  assert.equal(activeHaulRatesPath(), "Desktop/Business/Disposal Solutions/haul-rates.json");
+  assert.equal(activeQuoteDraftsPath(), "Desktop/Business/Disposal Solutions/Quote Drafts");
   assert.equal(activeWheelPresetsPath().endsWith("counters.json"), false);
+  assert.equal(activeHaulRatesPath().endsWith("counters.json"), false);
   assert.equal(parentDriveFolder(activeWheelPresetsPath()), parentDriveFolder(DEFAULT_COUNTERS_PATH));
+  assert.equal(parentDriveFolder(activeHaulRatesPath()), parentDriveFolder(DEFAULT_COUNTERS_PATH));
+  assert.equal(parentDriveFolder(activeQuoteDraftsPath()), parentDriveFolder(DEFAULT_COUNTERS_PATH));
 });
 
 test("a leftover Wrights L.C. legacy path does not receive new files", () => {

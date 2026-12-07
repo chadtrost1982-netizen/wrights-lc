@@ -1,5 +1,5 @@
 import { PublicClientApplication } from "@azure/msal-browser";
-import { activeCountersPath, activeOneDriveFolder, activeWheelPresetsPath, parentDriveFolder } from "./oneDrivePaths.js";
+import { activeCountersPath, activeHaulRatesPath, activeOneDriveFolder, activeQuoteDraftsPath, activeWheelPresetsPath, parentDriveFolder } from "./oneDrivePaths.js";
 import { encodeGraphPath, ensureDriveFolder } from "./ensureDriveFolder.js";
 import { isAuthReturnUrl } from "./pwaPolicy.js";
 import {
@@ -1274,4 +1274,79 @@ export function createWheelPresetDrive() {
     folderFailed: "Could not open the Disposal Solutions folder on OneDrive. Wheel prices stay on this browser. Nothing was moved.",
     writeFailed: "Could not save wheel prices on OneDrive. They are still saved on this browser.",
   });
+}
+
+export function sharedHaulRatesPath() {
+  return activeHaulRatesPath();
+}
+
+export function quoteDraftsFolderPath() {
+  return activeQuoteDraftsPath();
+}
+
+export function createHaulRateDrive() {
+  return createJsonDrive(activeHaulRatesPath(), {
+    notConfigured: "Microsoft sign-in is not configured, so haul prices stay on this device.",
+    authFailed: "Microsoft sign-in expired or is missing, so haul prices stored on OneDrive could not be opened. Click Sign in again at the top of the page. Prices already saved in this browser are listed below.",
+    timeout: "Microsoft did not answer in time, so haul prices stored on OneDrive could not be opened. Prices already saved in this browser are listed below.",
+    readFailed: "Could not read saved haul prices on OneDrive. This browser is still using its own copy.",
+    invalid: "The haul price file on OneDrive could not be read. This browser is still using its own copy.",
+    folderFailed: "Could not open the Disposal Solutions folder on OneDrive. Haul prices stay on this browser. Nothing was moved.",
+    writeFailed: "Could not save haul prices on OneDrive. They are still saved on this browser.",
+  });
+}
+
+export async function listQuoteDraftFiles() {
+  if (!clientId) return { ok: false, reason: "not-configured", files: [] };
+  const token = await getAccessToken([fileScope]);
+  if (!token) return { ...missingTokenResult(), files: [] };
+  const folder = activeQuoteDraftsPath();
+  const url = `${graphEndpoint}/me/drive/root:/${encodeGraphPath(folder)}:/children?$top=200`;
+  let res;
+  try {
+    res = await graphFetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  } catch (err) {
+    return { ...graphFailure(err, "list-failed"), files: [] };
+  }
+  if (res.status === 404) {
+    try {
+      await ensureDriveFolder(graphFetch, { graphEndpoint, token, folderPath: folder });
+    } catch {
+      // The folder can be created later. An empty list is still safe.
+    }
+    return { ok: true, files: [] };
+  }
+  if (res.status === 401 || res.status === 403) return { ok: false, reason: "auth-failed", status: res.status, files: [] };
+  if (!res.ok) return { ok: false, reason: "list-failed", status: res.status, files: [] };
+  const payload = await res.json().catch(() => ({}));
+  const values = Array.isArray(payload?.value) ? payload.value : [];
+  const files = values
+    .filter((item) => item?.file && String(item.name || "").toLowerCase().endsWith(".json"))
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      size: Number(item.size || 0),
+      updatedAt: item.lastModifiedDateTime ? new Date(item.lastModifiedDateTime).getTime() : 0,
+    }));
+  files.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { ok: true, files };
+}
+
+export async function downloadQuoteDraftFile(fileName = "") {
+  if (!clientId) return { ok: false, reason: "not-configured" };
+  const token = await getAccessToken([fileScope]);
+  if (!token) return missingTokenResult();
+  const safeName = String(fileName || "").trim();
+  if (!safeName || safeName.includes("/") || safeName.includes("\\")) return { ok: false, reason: "invalid-path" };
+  const url = `${graphEndpoint}/me/drive/root:/${encodeGraphPath(activeQuoteDraftsPath())}/${encodeURIComponent(safeName)}:/content`;
+  let res;
+  try {
+    res = await graphFetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  } catch (err) {
+    return graphFailure(err, "download-failed");
+  }
+  if (res.status === 401 || res.status === 403) return { ok: false, reason: "auth-failed", status: res.status };
+  if (!res.ok) return { ok: false, reason: "download-failed", status: res.status };
+  const text = await res.text();
+  return { ok: true, text, name: safeName };
 }

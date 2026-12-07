@@ -14,6 +14,7 @@ import {
 import { useEffect } from "react";
 import { loadDocumentCounters, saveDocumentCounters } from "../utils/documentCounters";
 import WheelPresetEditor from "../components/WheelPresetEditor";
+import HaulRateEditor from "../components/HaulRateEditor";
 import { sharedCounterPath } from "../utils/oneDriveGraph";
 import { activeOneDriveFolder } from "../utils/oneDrivePaths";
 
@@ -262,6 +263,8 @@ export default function Settings() {
       </div>
 
       <WheelPresetEditor />
+
+      <HaulRateEditor />
 
       <div className="settings-card">
         <h3>Auto-Save Folders (Read-Only)</h3>

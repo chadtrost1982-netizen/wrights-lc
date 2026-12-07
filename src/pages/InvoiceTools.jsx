@@ -26,6 +26,9 @@ import { activeOneDriveFolder } from "../utils/oneDrivePaths";
 import { driveFailureMessage, exportResultMessage, invoiceFolderView } from "../utils/driveStatus";
 import { visibleCustomers, visibleWorks } from "../utils/wheelPresetCore";
 import { loadSharedWheelBook, rememberWheelLines } from "../utils/wheelPresetDrive";
+import HaulQuotePanel from "../components/HaulQuotePanel";
+import { assertCustomerSafe, buildCustomerHaul } from "../utils/haulRateCore";
+import { readCachedHaulBook } from "../utils/haulRateDrive";
 import { activeMailFrom } from "../utils/mailAccounts";
 import { defaultMailBody, mailAttachmentName, mailSubject } from "../utils/mailMessage";
 import { finishMailAttempt, MAIL_NOTICE_EVENT, plainMailError } from "../utils/mailNotice";
@@ -48,6 +51,10 @@ function readEditorDraft() {
     const draft = JSON.parse(raw);
     if (!draft || typeof draft !== "object") return null;
     if (Date.now() - Number(draft.savedAt || 0) > 12 * 60 * 60 * 1000) return null;
+    if (draft.invoiceType === "haul") {
+      if (!draft.haulForm || typeof draft.haulForm !== "object") return null;
+      return draft;
+    }
     if (!Array.isArray(draft.wheelLines) || draft.wheelLines.length === 0) return null;
     return draft;
   } catch {
@@ -442,7 +449,7 @@ async function buildStyledExcelBlob(saveRows, options = {}) {
   for (let r = headerRow + 1; r <= headerRow + (options.printRows || []).length; r++) {
     wsInv.mergeCells(`A${r}:C${r}`);
     wsInv.getCell(`A${r}`).alignment = { wrapText: true, vertical: "top" };
-    wsInv.getCell(`D${r}`).numFmt = "0";
+    wsInv.getCell(`D${r}`).numFmt = forLabel === "Heavy Haul" ? "0.##" : "0";
     wsInv.getCell(`E${r}`).numFmt = "$#,##0.00";
     wsInv.getCell(`F${r}`).numFmt = "$#,##0.00";
   }
@@ -505,10 +512,20 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
   const [billToName, setBillToName] = useState("");
   const [billToAddress, setBillToAddress] = useState("");
   const [invoiceNotes, setInvoiceNotes] = useState("");
+  const [haulForm, setHaulForm] = useState({
+    pickup: "Cochrane, ON",
+    dropoff: "",
+    kmFromBase: "",
+    lines: [{ presetId: "", name: "", km: "", perKm: "", flatFee: "", rateTouched: false }],
+    customerName: "",
+    customerPhone: "",
+    customerEmail: "",
+  });
   const [draftForLabel, setDraftForLabel] = useState("");
   const [draftCustomerEmail, setDraftCustomerEmail] = useState("");
 
   const isWheelStyle = invoiceType === "wheel" || invoiceType === "services";
+  const isHaul = invoiceType === "haul";
   const customerKey = invoiceType === "services" ? CUSTOMER_KEY_SERVICE : CUSTOMER_KEY_WHEEL;
   const workPresetKey = invoiceType === "services" ? WORK_PRESET_KEY_SERVICE : WORK_PRESET_KEY_WHEEL;
   const customerContactsKey = invoiceType === "services" ? CUSTOMER_CONTACTS_KEY_SERVICE : CUSTOMER_CONTACTS_KEY_WHEEL;
@@ -663,7 +680,8 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
     if (!showCreate || !signInReturnPending()) return undefined;
     const draft = readEditorDraft();
     if (draft) {
-      setInvoiceType(draft.invoiceType === "services" ? "services" : "wheel");
+      setInvoiceType(draft.invoiceType === "services" ? "services" : draft.invoiceType === "haul" ? "haul" : "wheel");
+      if (draft.invoiceType === "haul" && draft.haulForm) setHaulForm(draft.haulForm);
       setWheelLines(draft.wheelLines.map((line) => ({
         customer: String(line?.customer || ""),
         work: String(line?.work || ""),
@@ -684,6 +702,20 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
 
   useEffect(() => {
     if (!showCreate) return;
+    if (invoiceType === "haul") {
+      writeEditorDraft({
+        invoiceType,
+        haulForm,
+        wheelLines,
+        refEstNumber,
+        billToName,
+        billToAddress,
+        invoiceNotes,
+        draftForLabel,
+        draftCustomerEmail,
+      });
+      return;
+    }
     const hasContent = wheelLines.some((line) => (
       String(line.customer || "").trim()
       || String(line.work || "").trim()
@@ -704,6 +736,7 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
   }, [
     showCreate,
     invoiceType,
+    haulForm,
     wheelLines,
     refEstNumber,
     billToName,
@@ -742,9 +775,40 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
     saveJsonToStorage(workPresetKey, workList);
   };
 
+  const currentHaulPrice = () => buildCustomerHaul({
+    book: readCachedHaulBook(),
+    lines: haulForm.lines,
+    pickup: haulForm.pickup,
+    dropoff: haulForm.dropoff,
+    kmFromBase: haulForm.kmFromBase,
+  });
+
+  const buildRowsFromHaul = () => {
+    const priced = currentHaulPrice();
+    if (!priced.rows.length) return [];
+    return [
+      ...priced.rows.map((line) => ({
+        DESCRIPTION: line.description,
+        "HR/QTY": line.qty,
+        RATE: line.rate,
+        AMOUNT: line.amount,
+      })),
+      { DESCRIPTION: "", "HR/QTY": "", RATE: "", AMOUNT: "" },
+      { DESCRIPTION: "Subtotal", "HR/QTY": "", RATE: "", AMOUNT: priced.subtotal },
+      { DESCRIPTION: "HST", "HR/QTY": "", RATE: "", AMOUNT: priced.hst },
+      { DESCRIPTION: "Total", "HR/QTY": "", RATE: "", AMOUNT: priced.total },
+    ];
+  };
+
   const buildInvoiceBaseName = async (saveRows, linesForCustomer) => {
     const invoiceNumber = await allocateDocumentNumber("invoice");
     const ref = String(refEstNumber || "").trim();
+    if (isHaul) {
+      const safeCustomer = String(haulForm.customerName || "Customer").replace(/[\\/:*?"<>|]/g, "").trim() || "Customer";
+      return ref
+        ? `Inv ${invoiceNumber} - ${safeCustomer} - Heavy Haul - Ref ${ref}`
+        : `Inv ${invoiceNumber} - ${safeCustomer} - Heavy Haul`;
+    }
     if (isWheelStyle) {
       if (invoiceType === "services") {
         const preferredCustomer = String(billToName || inferCustomerFromWheel(linesForCustomer) || "").trim();
@@ -756,7 +820,9 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
             .filter(Boolean)
           : [];
         let docType = "Services";
-        if (/container/i.test(draftLabel) || rowLabels.some((label) => /container/i.test(label))) {
+        if (/haul/i.test(draftLabel)) {
+          docType = "Heavy Haul";
+        } else if (/container/i.test(draftLabel) || rowLabels.some((label) => /container/i.test(label))) {
           docType = "Container";
         } else if (/disposal/i.test(draftLabel) || rowLabels.some((label) => looksLikeDisposalLine(label))) {
           docType = "Disposal";
@@ -808,7 +874,18 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
     return val || "Customer";
   };
 
-  const getRowsForSave = () => (isWheelStyle ? buildRowsFromWheel() : rows);
+  const getRowsForSave = () => (isHaul ? buildRowsFromHaul() : isWheelStyle ? buildRowsFromWheel() : rows);
+
+  const refusePrivateHaulNotes = () => {
+    if (!isHaul) return false;
+    try {
+      assertCustomerSafe({ rows: currentHaulPrice().rows, notes: invoiceNotes });
+      return false;
+    } catch (error) {
+      alert(error.message);
+      return true;
+    }
+  };
 
   const buildPrintRowsAndTotals = (saveRows) => {
     if (isWheelStyle) {
@@ -893,6 +970,7 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
   const saveExcel = async () => {
     const saveRows = getRowsForSave();
     if (!saveRows.length) return;
+    if (refusePrivateHaulNotes()) return;
 
     if (invoiceType === "wheel") {
       const saved = await rememberWheelLines(wheelLines);
@@ -910,14 +988,18 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
     const printData = buildPrintRowsAndTotals(saveRows);
     const toName = invoiceType === "wheel"
       ? WHEEL_TO_NAME
-      : (billToName || inferCustomerFromWheel(wheelLines));
-    const toAddress = invoiceType === "wheel" ? WHEEL_TO_ADDRESS : billToAddress;
+      : isHaul
+        ? (String(haulForm.customerName || "").trim() || "Customer")
+        : (billToName || inferCustomerFromWheel(wheelLines));
+    const toAddress = invoiceType === "wheel" ? WHEEL_TO_ADDRESS : isHaul ? haulForm.dropoff : billToAddress;
     const hasDisposalContent = printData.lines.some((l) => looksLikeDisposalLine(l.description));
-    const forLabel = draftForLabel || (hasDisposalContent
-      ? "Disposal Bin Services"
-      : invoiceType === "wheel"
-        ? "Wheel Repair Services"
-        : "Services Rendered");
+    const forLabel = isHaul
+      ? "Heavy Haul"
+      : draftForLabel || (hasDisposalContent
+        ? "Disposal Bin Services"
+        : invoiceType === "wheel"
+          ? "Wheel Repair Services"
+          : "Services Rendered");
     const isContainerLayout = /container/i.test(forLabel);
     const forLabelText = isContainerLayout ? "Container" : forLabel;
     const mergedNotes = hasDisposalContent
@@ -976,6 +1058,15 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
         alert(message);
         return;
       }
+      if (isHaul) {
+        try {
+          assertCustomerSafe({ rows: currentHaulPrice().rows, notes: invoiceNotes });
+        } catch (error) {
+          setExportNote(error.message);
+          alert(error.message);
+          return;
+        }
+      }
 
       if (invoiceType === "wheel") {
         // Prices are saved alongside the invoice. Waiting for them used to
@@ -999,14 +1090,18 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
       const printData = buildPrintRowsAndTotals(saveRows);
       const toName = invoiceType === "wheel"
         ? WHEEL_TO_NAME
-        : (billToName || inferCustomerFromWheel(wheelLines));
-      const toAddress = invoiceType === "wheel" ? WHEEL_TO_ADDRESS : billToAddress;
+        : isHaul
+          ? (String(haulForm.customerName || "").trim() || "Customer")
+          : (billToName || inferCustomerFromWheel(wheelLines));
+      const toAddress = invoiceType === "wheel" ? WHEEL_TO_ADDRESS : isHaul ? haulForm.dropoff : billToAddress;
       const hasDisposalContent = printData.lines.some((l) => looksLikeDisposalLine(l.description));
-      const forLabel = draftForLabel || (hasDisposalContent
-        ? "Disposal Bin Services"
-        : invoiceType === "wheel"
-          ? "Wheel Repair Services"
-          : "Services Rendered");
+      const forLabel = isHaul
+        ? "Heavy Haul"
+        : draftForLabel || (hasDisposalContent
+          ? "Disposal Bin Services"
+          : invoiceType === "wheel"
+            ? "Wheel Repair Services"
+            : "Services Rendered");
       const isContainerLayout = /container/i.test(forLabel);
       const forLabelText = isContainerLayout ? "Container" : forLabel;
       const mergedNotes = hasDisposalContent
@@ -1673,6 +1768,7 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
                 <span>Sent</span>
               </div>
             )}
+            <p>Nothing is emailed until you click Send Email.</p>
             <div className="actions" style={{ marginTop: "14px" }}>
               <button
                 className="btn-secondary"
@@ -1702,6 +1798,7 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
           <select id="invoice-type" value={invoiceType} onChange={(e) => setInvoiceType(e.target.value)}>
             <option value="wheel">Wheel Repair</option>
             <option value="services">Services Rendered</option>
+            <option value="haul">Heavy Haul</option>
           </select>
         </>
 
@@ -1725,6 +1822,23 @@ export default function InvoiceTools({ pageTitle = "Invoice Tools", showFolder =
         </button>
         {exportNote ? <p role="status" style={{ whiteSpace: "pre-wrap" }}>{exportNote}</p> : null}
       </div>
+      )}
+
+      {showCreate && isHaul && (
+        <div className="settings-card win-panel">
+          <HaulQuotePanel
+            showCustomer
+            pickup={haulForm.pickup}
+            dropoff={haulForm.dropoff}
+            kmFromBase={haulForm.kmFromBase}
+            lines={haulForm.lines}
+            customerName={haulForm.customerName}
+            customerPhone={haulForm.customerPhone}
+            customerEmail={haulForm.customerEmail}
+            onChange={(patch) => setHaulForm((prev) => ({ ...prev, ...patch }))}
+          />
+          <p>Export PDF saves the invoice for you. It does not email the customer.</p>
+        </div>
       )}
 
       {showCreate && isWheelStyle && (

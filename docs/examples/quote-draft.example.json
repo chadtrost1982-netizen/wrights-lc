@@ -1,0 +1,15 @@
+{
+  "customerName": "Sample Customer",
+  "phone": "705-555-0199",
+  "email": "sample.customer@example.com",
+  "source": "marketplace",
+  "pickup": "Cochrane, ON",
+  "dropoff": "Timmins, ON",
+  "serviceType": "excavator",
+  "loadDescription": "one mini excavator",
+  "units": 1,
+  "dateNeeded": "2026-12-15",
+  "distanceKm": 120,
+  "notes": "Asked for a price before booking.",
+  "receivedAt": "2026-12-07T09:30:00-05:00"
+}

@@ -17,6 +17,10 @@ import { driveFailureMessage } from "../utils/driveStatus";
 import CatalogAccess from "../components/CatalogAccess";
 import { allocateDocumentNumber } from "../utils/documentCounters";
 import { useCatalog } from "../utils/useCatalog";
+import HaulQuotePanel from "../components/HaulQuotePanel";
+import { assertCustomerSafe, buildCustomerHaul, forLabelFromEstimateType } from "../utils/haulRateCore";
+import { readCachedHaulBook } from "../utils/haulRateDrive";
+import { OPEN_QUOTE_DRAFT_KEY, draftPrintNotes, draftScreenBanner, draftToHaulForm, splitPersonName } from "../utils/quoteDraftCore";
 
 const SAVED_CUSTOMERS_KEY = "wrights_saved_customers";
 const SERVICE_WORK_PRESETS_KEY = "wrights_service_work_presets";
@@ -144,6 +148,13 @@ export default function QuoteBuilder() {
     extraDayFee: DISPOSAL_EXTRA_DAY,
   });
   const [serviceLines, setServiceLines] = useState(Array.from({ length: 8 }, () => blankServiceLine()));
+  const [haulPickup, setHaulPickup] = useState("Cochrane, ON");
+  const [haulDropoff, setHaulDropoff] = useState("");
+  const [haulKmFromBase, setHaulKmFromBase] = useState("");
+  const [haulLines, setHaulLines] = useState([{ presetId: "", name: "", km: "", perKm: "", flatFee: "", rateTouched: false }]);
+  const [haulInquiry, setHaulInquiry] = useState("");
+  const [haulUnits, setHaulUnits] = useState(1);
+  const [haulPriced, setHaulPriced] = useState(null);
 
   useEffect(() => {
     try {
@@ -224,13 +235,9 @@ export default function QuoteBuilder() {
     wsEst.addRow([
       customerName || "Customer",
       "",
-      quote.estimateType === "disposal"
-        ? "Disposal Bin Services"
-        : quote.estimateType === "services"
-          ? "Services Rendered"
-        : isContainerLayout
-          ? "Container"
-          : "Container Services",
+      forLabelFromEstimateType(quote.estimateType) === "Container Services" && isContainerLayout
+        ? "Container"
+        : forLabelFromEstimateType(quote.estimateType),
     ]);
     const customerAddressRow = wsEst.addRow([quote.customer?.address || "", "", "Estimate"]).number;
     wsEst.addRow([quote.customer?.phone || ""]);
@@ -297,6 +304,15 @@ export default function QuoteBuilder() {
           amount: extraDays * Number(quote.disposal.extraDayFee),
         });
       }
+    } else if (quote.estimateType === "haul") {
+      (quote.haulRows || []).forEach((line) => {
+        detailRows.push({
+          description: line.description,
+          qty: line.qty,
+          rate: line.rate,
+          amount: line.amount,
+        });
+      });
     } else if (quote.estimateType === "services") {
       (quote.serviceLines || [])
         .filter((line) => line.customer || line.work || line.qty || line.rate)
@@ -388,7 +404,7 @@ export default function QuoteBuilder() {
     wsEst.getCell(`F${totalRow}`).font = { bold: true };
 
     for (let r = headerRow + 1; r <= headerRow + detailRows.length; r++) {
-      wsEst.getCell(`D${r}`).numFmt = "0";
+      wsEst.getCell(`D${r}`).numFmt = quote.estimateType === "haul" ? "0.##" : "0";
       wsEst.getCell(`E${r}`).numFmt = "$#,##0.00";
       wsEst.getCell(`F${r}`).numFmt = "$#,##0.00";
     }
@@ -409,11 +425,13 @@ export default function QuoteBuilder() {
       ["Customer", customerName],
       [
         "Estimate Type",
-        quote.estimateType === "disposal"
-          ? "Disposal Bin (14yd)"
-          : quote.estimateType === "services"
-            ? "Services Rendered"
-            : "Container",
+        quote.estimateType === "haul"
+          ? "Heavy Haul"
+          : quote.estimateType === "disposal"
+            ? "Disposal Bin (14yd)"
+            : quote.estimateType === "services"
+              ? "Services Rendered"
+              : "Container",
       ],
       ["Notes", quote.notes || ""],
     ].forEach((row) => wsInfo.addRow(row));
@@ -424,11 +442,13 @@ export default function QuoteBuilder() {
     wsData.getRow(1).font = { bold: true };
     detailRows.forEach((r, idx) => {
       wsData.addRow([
-        quote.estimateType === "disposal"
-          ? (idx === 0 ? "Disposal Bin" : "Disposal Fee")
-          : quote.estimateType === "services"
-            ? "Service Line"
-          : (idx === 0 ? "Container/Item" : "Item"),
+        quote.estimateType === "haul"
+          ? "Haul"
+          : quote.estimateType === "disposal"
+            ? (idx === 0 ? "Disposal Bin" : "Disposal Fee")
+            : quote.estimateType === "services"
+              ? "Service Line"
+              : (idx === 0 ? "Container/Item" : "Item"),
         r.description,
         r.qty,
         r.rate,
@@ -491,12 +511,23 @@ export default function QuoteBuilder() {
     0
   );
 
+  const haulCustomer = estimateType === "haul"
+    ? (haulPriced || buildCustomerHaul({
+      book: readCachedHaulBook(),
+      lines: haulLines,
+      pickup: haulPickup,
+      dropoff: haulDropoff,
+      kmFromBase: haulKmFromBase,
+    }))
+    : null;
   const subtotal =
-    estimateType === "disposal"
-      ? disposalSubtotal
-      : estimateType === "services"
-        ? servicesSubtotal
-        : containerPrice + modsTotal + (Number(delivery) || 0);
+    estimateType === "haul"
+      ? haulCustomer.subtotal
+      : estimateType === "disposal"
+        ? disposalSubtotal
+        : estimateType === "services"
+          ? servicesSubtotal
+          : containerPrice + modsTotal + (Number(delivery) || 0);
   const hst = Math.round(subtotal * 0.13 * 100) / 100;
   const finalTotal = subtotal + hst;
 
@@ -623,6 +654,40 @@ export default function QuoteBuilder() {
   }, [customer.address, yardAddress, deliveryTier, estimateType]);
 
   useEffect(() => {
+    let raw = "";
+    try {
+      raw = sessionStorage.getItem(OPEN_QUOTE_DRAFT_KEY) || "";
+      if (raw) sessionStorage.removeItem(OPEN_QUOTE_DRAFT_KEY);
+    } catch {
+      raw = "";
+    }
+    if (!raw) return;
+    try {
+      const draft = JSON.parse(raw);
+      const form = draftToHaulForm(draft, readCachedHaulBook());
+      const person = splitPersonName(form.customerName);
+      setEstimateType("haul");
+      setHaulPickup(form.pickup);
+      setHaulDropoff(form.dropoff);
+      setHaulKmFromBase(form.kmFromBase);
+      setHaulLines(form.lines);
+      setHaulUnits(form.units || 1);
+      setHaulInquiry(draftScreenBanner(draft));
+      setNotes(draftPrintNotes(draft));
+      setCustomer((prev) => ({
+        ...prev,
+        firstName: person.firstName || prev.firstName,
+        lastName: person.lastName || prev.lastName,
+        email: form.email || prev.email,
+        phone: form.phone || prev.phone,
+        address: form.dropoff || prev.address,
+      }));
+    } catch {
+      // A bad draft file stays unsent and does not change the estimate.
+    }
+  }, []);
+
+  useEffect(() => {
     let active = true;
     const loadYard = async () => {
       const coords = await geocodeAddress(yardAddress);
@@ -640,6 +705,27 @@ export default function QuoteBuilder() {
       alert("Select an Estimate Type before saving.");
       return;
     }
+    const pricedHaul = estimateType === "haul"
+      ? buildCustomerHaul({
+        book: readCachedHaulBook(),
+        lines: haulLines,
+        pickup: haulPickup,
+        dropoff: haulDropoff,
+        kmFromBase: haulKmFromBase,
+      })
+      : null;
+    if (estimateType === "haul" && !pricedHaul.rows.length) {
+      alert("Enter kilometres on a haul line before saving.");
+      return;
+    }
+    if (estimateType === "haul") {
+      try {
+        assertCustomerSafe({ rows: pricedHaul.rows, notes });
+      } catch (error) {
+        alert(error.message);
+        return;
+      }
+    }
     setIsSavingQuote(true);
     try {
       const quote = {
@@ -649,6 +735,7 @@ export default function QuoteBuilder() {
         mods: currentQuote.mods,
         disposal,
         serviceLines,
+        haulRows: pricedHaul?.rows || [],
         delivery: Number(delivery) || 0,
         deliveryDetails: deliveryMeta,
         notes,
@@ -656,9 +743,9 @@ export default function QuoteBuilder() {
           containerPrice,
           modsTotal,
           delivery: Number(delivery) || 0,
-          subtotal,
-          hst,
-          finalTotal,
+          subtotal: pricedHaul ? pricedHaul.subtotal : subtotal,
+          hst: pricedHaul ? pricedHaul.hst : hst,
+          finalTotal: pricedHaul ? pricedHaul.total : finalTotal,
         },
         date: new Date().toISOString(),
       };
@@ -777,6 +864,13 @@ export default function QuoteBuilder() {
       extraDayFee: DISPOSAL_EXTRA_DAY,
     });
     setServiceLines(Array.from({ length: 8 }, () => blankServiceLine()));
+    setHaulPickup("Cochrane, ON");
+    setHaulDropoff("");
+    setHaulKmFromBase("");
+    setHaulLines([{ presetId: "", name: "", km: "", perKm: "", flatFee: "", rateTouched: false }]);
+    setHaulInquiry("");
+    setHaulUnits(1);
+    setHaulPriced(null);
     setDelivery(0);
     setDeliveryMeta(null);
     setNotes("");
@@ -805,17 +899,19 @@ export default function QuoteBuilder() {
               <option value="container">Container</option>
               <option value="disposal">Disposal Bin (14yd)</option>
               <option value="services">Services Rendered</option>
+              <option value="haul">Heavy Haul</option>
             </select>
             <input
               type="number"
               className="distance-compact"
-              placeholder="Kilometres (type to override)"
-              title="Driving distance in kilometres. Type a number if the route cannot be calculated."
+              placeholder={estimateType === "haul" ? "Haul km goes on the haul line" : "Kilometres (type to override)"}
+              title={estimateType === "haul" ? "Type kilometres on the haul line. This box is for container delivery." : "Driving distance in kilometres. Type a number if the route cannot be calculated."}
+              disabled={estimateType === "haul"}
               value={customer.distance}
               onChange={(e) => {
                 manualDistanceRef.current = true;
                 setCustomer({ ...customer, distance: e.target.value });
-                applyManualKilometres(e.target.value);
+                if (estimateType !== "haul") applyManualKilometres(e.target.value);
               }}
             />
           </div>
@@ -1015,6 +1111,24 @@ export default function QuoteBuilder() {
             </>
           )}
 
+          {estimateType === "haul" && (
+            <HaulQuotePanel
+              pickup={haulPickup}
+              dropoff={haulDropoff}
+              kmFromBase={haulKmFromBase}
+              lines={haulLines}
+              inquiry={haulInquiry}
+              units={haulUnits}
+              onChange={(patch) => {
+                if (Object.prototype.hasOwnProperty.call(patch, "pickup")) setHaulPickup(patch.pickup);
+                if (Object.prototype.hasOwnProperty.call(patch, "dropoff")) setHaulDropoff(patch.dropoff);
+                if (Object.prototype.hasOwnProperty.call(patch, "kmFromBase")) setHaulKmFromBase(patch.kmFromBase);
+                if (Object.prototype.hasOwnProperty.call(patch, "lines")) setHaulLines(patch.lines);
+              }}
+              onPriced={setHaulPriced}
+            />
+          )}
+
           {estimateType === "services" && (
             <>
               <h2 className="section-title">Services Rendered</h2>
@@ -1092,6 +1206,8 @@ export default function QuoteBuilder() {
             </>
           )}
 
+          {estimateType !== "haul" && (
+          <>
           <h2 className="section-title">Delivery</h2>
           <input
             type="number"
@@ -1107,6 +1223,8 @@ export default function QuoteBuilder() {
           >
             {isCalculatingDelivery ? "Calculating..." : "Recalculate Delivery"}
           </button>
+          </>
+          )}
 
           <h2 className="section-title">Notes</h2>
           <textarea
@@ -1122,6 +1240,10 @@ export default function QuoteBuilder() {
               <p>Container: {formatCurrency(containerPrice)}</p>
               <p>Mods Total: {formatCurrency(modsTotal)}</p>
               <p>Delivery: {formatCurrency(delivery)}</p>
+            </>
+          ) : estimateType === "haul" ? (
+            <>
+              <p>Haul: {formatCurrency(haulCustomer?.subtotal || 0)}</p>
             </>
           ) : estimateType === "disposal" ? (
             <>
@@ -1145,7 +1267,7 @@ export default function QuoteBuilder() {
           <h2 className="final-total">Final Total: {formatCurrency(finalTotal)}</h2>
 
           <button className="btn-primary" onClick={saveQuote} disabled={isSavingQuote}>
-            {isSavingQuote ? "Saving..." : "Save Quote"}
+            {isSavingQuote ? "Saving..." : estimateType === "haul" ? "Save estimate (does not email)" : "Save Quote"}
           </button>
         </div>
 
